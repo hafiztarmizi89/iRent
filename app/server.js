@@ -3,7 +3,7 @@
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),os=require('os');
 const ROOT=__dirname,DATA=process.env.SEWA_DATA_DIR||ROOT,CFG=path.join(DATA,'config','config.json'); // DATA = folder data (config, database, attachments) boleh dialihkan
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.pdf':'application/pdf','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png'};
-let cfg,dbFile,attDir,db;
+let cfg,dbFile,attDir,db,dDbFile,dAttDir,dDb; // d* = pangkalan data dan lampiran MOD DEMO (berasingan daripada data sebenar)
 const abs=p=>path.isAbsolute(p)?p:path.resolve(DATA,p);
 const readCfg=()=>{cfg=JSON.parse(fs.readFileSync(CFG,'utf8'))};
 function init(){ // titik ke pangkalan data dan folder lampiran mengikut config.json
@@ -11,12 +11,19 @@ function init(){ // titik ke pangkalan data dan folder lampiran mengikut config.
   fs.mkdirSync(path.dirname(dbFile),{recursive:true});fs.mkdirSync(attDir,{recursive:true});
   if(!fs.existsSync(dbFile))fs.writeFileSync(dbFile,JSON.stringify({rev:0,data:null}));
   db=JSON.parse(fs.readFileSync(dbFile,'utf8'));
+  const dc=Object.assign({databasePath:'./database/demo/rental-demo.json',attachmentsPath:'./attachments/demo'},cfg.demo||{});
+  dDbFile=abs(dc.databasePath);dAttDir=abs(dc.attachmentsPath);
+  if(dDbFile===dbFile)throw new Error('demo.databasePath mesti berbeza daripada database.path');
+  fs.mkdirSync(path.dirname(dDbFile),{recursive:true});fs.mkdirSync(dAttDir,{recursive:true});
+  if(!fs.existsSync(dDbFile))fs.writeFileSync(dDbFile,JSON.stringify({rev:0,data:null}));
+  dDb=JSON.parse(fs.readFileSync(dDbFile,'utf8'));
 }
-function saveDb(){
-  const dir=path.join(path.dirname(dbFile),'backup'),day=new Date().toISOString().slice(0,10),bk=path.join(dir,'db-'+day+'.json');
+function saveDb(demo){
+  const file=demo?dDbFile:dbFile,obj=demo?dDb:db;
+  const dir=path.join(path.dirname(file),'backup'),day=new Date().toISOString().slice(0,10),bk=path.join(dir,(demo?'demo-':'db-')+day+'.json');
   fs.mkdirSync(dir,{recursive:true});
-  if(fs.existsSync(dbFile)&&!fs.existsSync(bk))fs.copyFileSync(dbFile,bk); // sandaran harian
-  const tmp=dbFile+'.tmp';fs.writeFileSync(tmp,JSON.stringify(db));fs.renameSync(tmp,dbFile);
+  if(fs.existsSync(file)&&!fs.existsSync(bk))fs.copyFileSync(file,bk); // sandaran harian
+  const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj));fs.renameSync(tmp,file);
 }
 function authed(req){
   const pw=cfg.server.accessPassword;if(!pw)return true;
@@ -33,12 +40,12 @@ function serve(res,base,rel){
 readCfg();init();
 const handler=async(req,res)=>{try{
   if(!authed(req)){res.writeHead(401,{'WWW-Authenticate':'Basic realm="Sistem Sewa Bilik"'});return res.end('Kata laluan diperlukan')}
-  const u=new URL(req.url,'http://x'),p=decodeURIComponent(u.pathname),m=req.method;
-  if(p=='/api/state'&&m=='GET')return send(res,200,{rev:db.rev,data:db.data,seedDemo:cfg.database.seedDemoData!==false});
+  const u=new URL(req.url,'http://x'),p=decodeURIComponent(u.pathname),m=req.method,demo=u.searchParams.get('demo')=='1';
+  if(p=='/api/state'&&m=='GET'){const D=demo?dDb:db;return send(res,200,{rev:D.rev,data:D.data,demo})}
   if(p=='/api/state'&&m=='PUT'){
-    const j=JSON.parse((await body(req,20e6)).toString());
-    if(j.rev!==db.rev)return send(res,409,{error:'Data telah dikemas kini oleh pengguna lain',rev:db.rev});
-    db={rev:db.rev+1,data:j.data};saveDb();return send(res,200,{rev:db.rev});
+    const j=JSON.parse((await body(req,20e6)).toString()),D=demo?dDb:db;
+    if(j.rev!==D.rev)return send(res,409,{error:'Data telah dikemas kini oleh pengguna lain',rev:D.rev});
+    const nd={rev:D.rev+1,data:j.data};if(demo)dDb=nd;else db=nd;saveDb(demo);return send(res,200,{rev:nd.rev});
   }
   if(p=='/api/upload'&&m=='POST'){
     const folder=u.searchParams.get('folder')||'lain',name=decodeURIComponent(req.headers['x-filename']||'fail'),ext=path.extname(name).toLowerCase();
@@ -47,17 +54,18 @@ const handler=async(req,res)=>{try{
     const buf=await body(req,cfg.attachments.maxFileSizeMB*1048576);
     const okType=ext=='.pdf'?buf.slice(0,4).toString()=='%PDF':(ext=='.jpg'||ext=='.jpeg')?(buf[0]==0xFF&&buf[1]==0xD8):true;
     if(!okType)return send(res,400,{error:'Kandungan fail tidak sepadan dengan jenisnya'});
-    const ym=new Date().toISOString().slice(0,7),dir=path.join(attDir,folder,ym);fs.mkdirSync(dir,{recursive:true});
+    const ym=new Date().toISOString().slice(0,7),base=demo?dAttDir:attDir,dir=path.join(base,folder,ym);fs.mkdirSync(dir,{recursive:true});
     const safe=crypto.randomBytes(4).toString('hex')+'-'+path.basename(name,ext).replace(/[^\w.-]+/g,'_').slice(0,60)+ext;
-    fs.writeFileSync(path.join(dir,safe),buf);return send(res,200,{n:name,u:`/files/${folder}/${ym}/${safe}`});
+    fs.writeFileSync(path.join(dir,safe),buf);return send(res,200,{n:name,u:`/files/${demo?'demo/':''}${folder}/${ym}/${safe}`});
   }
-  if(p=='/api/config'&&m=='GET')return send(res,200,{dbPath:cfg.database.path,attachPath:cfg.attachments.path,dbResolved:dbFile,attachResolved:attDir,rev:db.rev,dbSize:fs.statSync(dbFile).size,port:cfg.server.port,secured:!!cfg.server.accessPassword});
+  if(p=='/api/config'&&m=='GET')return send(res,200,{dbPath:cfg.database.path,attachPath:cfg.attachments.path,dbResolved:dbFile,attachResolved:attDir,demoDbResolved:dDbFile,demoAttachResolved:dAttDir,rev:db.rev,dbSize:fs.statSync(dbFile).size,port:cfg.server.port,secured:!!cfg.server.accessPassword});
   if(p=='/api/config'&&m=='POST'){
     const j=JSON.parse((await body(req,1e5)).toString()),old=cfg;cfg=JSON.parse(JSON.stringify(cfg));
     if(j.dbPath)cfg.database.path=String(j.dbPath);if(j.attachPath)cfg.attachments.path=String(j.attachPath);
     try{init()}catch(e){cfg=old;init();return send(res,400,{error:'Laluan tidak sah: '+e.message})}
     fs.writeFileSync(CFG,JSON.stringify(cfg,null,2));return send(res,200,{ok:true});
   }
+  if(p.startsWith('/files/demo/'))return serve(res,dAttDir,p.slice(12));
   if(p.startsWith('/files/'))return serve(res,attDir,p.slice(7));
   return serve(res,path.join(ROOT,'public'),p=='/'?'index.html':p.slice(1));
 }catch(e){send(res,500,{error:e.message})}};
@@ -67,7 +75,7 @@ function start(){return new Promise((ok,no)=>{
   s.on('listening',()=>{log(port);ok({server:s,port})});s.listen(port,cfg.server.host);
 })}
 function log(port){
-  console.log('Sistem Sewa Bilik berjalan.\n  Pangkalan data: '+dbFile+'\n  Lampiran      : '+attDir);
+  console.log('Sistem Sewa Bilik berjalan.\n  Pangkalan data: '+dbFile+'\n  Lampiran      : '+attDir+'\n  Demo (berasingan): '+dDbFile);
   Object.values(os.networkInterfaces()).flat().filter(i=>i.family=='IPv4'&&!i.internal).forEach(i=>console.log('  Buka di iPhone/Mac: http://'+i.address+':'+port));
   console.log('  Buka di komputer ini: http://localhost:'+port);
   if(cfg.server.accessPassword=='tukar-kata-laluan-ini')console.log('\n  AMARAN: tukar server.accessPassword dalam config/config.json!');
