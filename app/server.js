@@ -58,6 +58,7 @@ const handler=async(req,res)=>{try{
     const safe=crypto.randomBytes(4).toString('hex')+'-'+path.basename(name,ext).replace(/[^\w.-]+/g,'_').slice(0,60)+ext;
     fs.writeFileSync(path.join(dir,safe),buf);return send(res,200,{n:name,u:`/files/${demo?'demo/':''}${folder}/${ym}/${safe}`});
   }
+  if(p=='/api/lan'&&m=='GET'){const ips=Object.values(os.networkInterfaces()).flat().filter(i=>i.family=='IPv4'&&!i.internal).map(i=>i.address);return send(res,200,{port:req.socket.localPort,ips})}
   if(p=='/api/config'&&m=='GET')return send(res,200,{dbPath:cfg.database.path,attachPath:cfg.attachments.path,dbResolved:dbFile,attachResolved:attDir,demoDbResolved:dDbFile,demoAttachResolved:dAttDir,rev:db.rev,dbSize:fs.statSync(dbFile).size,port:cfg.server.port,secured:!!cfg.server.accessPassword});
   if(p=='/api/config'&&m=='POST'){
     const j=JSON.parse((await body(req,1e5)).toString()),old=cfg;cfg=JSON.parse(JSON.stringify(cfg));
