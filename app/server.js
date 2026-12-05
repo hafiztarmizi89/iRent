@@ -23,6 +23,7 @@ function saveDb(demo){
   const dir=path.join(path.dirname(file),'backup'),day=new Date().toISOString().slice(0,10),bk=path.join(dir,(demo?'demo-':'db-')+day+'.json');
   fs.mkdirSync(dir,{recursive:true});
   if(fs.existsSync(file)&&!fs.existsSync(bk))fs.copyFileSync(file,bk); // sandaran harian
+  try{const re=new RegExp('^'+(demo?'demo':'db')+'-\\d{4}-\\d{2}-\\d{2}\\.json$'),fl=fs.readdirSync(dir).filter(n=>re.test(n)).sort();while(fl.length>60)fs.unlinkSync(path.join(dir,fl.shift()))}catch(e){} // simpan 60 versi harian
   const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj));fs.renameSync(tmp,file);
 }
 function authed(req){
@@ -65,6 +66,15 @@ const handler=async(req,res)=>{try{
     if(j.dbPath)cfg.database.path=String(j.dbPath);if(j.attachPath)cfg.attachments.path=String(j.attachPath);
     try{init()}catch(e){cfg=old;init();return send(res,400,{error:'Laluan tidak sah: '+e.message})}
     fs.writeFileSync(CFG,JSON.stringify(cfg,null,2));return send(res,200,{ok:true});
+  }
+  if(p=='/api/backups'||p=='/api/backups/now'||p=='/api/backups/restore'||p=='/api/backups/file'){ // sandaran: senarai, manual, pulih, muat turun
+    const file=demo?dDbFile:dbFile,dir=path.join(path.dirname(file),'backup'),pre=demo?'demo':'db',okName=n=>new RegExp('^(pre-restore-)?'+pre+'-[0-9A-Za-z-]+\\.json$').test(String(n||''))&&!String(n).includes('..');
+    fs.mkdirSync(dir,{recursive:true});const stamp=()=>new Date().toISOString().replace(/[-:]/g,'').replace('T','-').slice(0,15);
+    if(p=='/api/backups'&&m=='GET'){const list=fs.readdirSync(dir).filter(okName).map(n=>{const st=fs.statSync(path.join(dir,n));return{name:n,size:st.size,mt:st.mtime.toISOString()}}).sort((a,b)=>b.mt.localeCompare(a.mt));return send(res,200,{list,keep:60,dir})}
+    if(p=='/api/backups/now'&&m=='POST'){fs.copyFileSync(file,path.join(dir,pre+'-manual-'+stamp()+'.json'));return send(res,200,{ok:true})}
+    if(p=='/api/backups/file'&&m=='GET'){const n=u.searchParams.get('name');if(!okName(n)||!fs.existsSync(path.join(dir,n)))return send(res,404,{error:'Tiada'});res.writeHead(200,{'Content-Type':'application/json','Content-Disposition':'attachment; filename="'+n+'"'});return fs.createReadStream(path.join(dir,n)).pipe(res)}
+    if(p=='/api/backups/restore'&&m=='POST'){const j=JSON.parse((await body(req,1e5)).toString()),n=j.name;if(!okName(n)||!fs.existsSync(path.join(dir,n)))return send(res,400,{error:'Versi tidak sah'});const bk=JSON.parse(fs.readFileSync(path.join(dir,n),'utf8'));if(!bk||!bk.data)return send(res,400,{error:'Fail sandaran tiada data'});fs.copyFileSync(file,path.join(dir,'pre-restore-'+pre+'-'+stamp()+'.json'));const D=demo?dDb:db,nd={rev:D.rev+1,data:bk.data};if(demo)dDb=nd;else db=nd;saveDb(demo);return send(res,200,{ok:true,rev:nd.rev})}
+    return send(res,405,{error:'Kaedah tidak dibenarkan'});
   }
   if(p.startsWith('/files/demo/'))return serve(res,dAttDir,p.slice(12));
   if(p.startsWith('/files/'))return serve(res,attDir,p.slice(7));
