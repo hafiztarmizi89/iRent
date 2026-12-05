@@ -1,6 +1,6 @@
 {
   "name": "sewa-bilik-desktop",
-  "version": "6.1.0",
+  "version": "6.2.0",
   "description": "Sistem Sewa Bilik",
   "author": "Sewa Bilik",
   "main": "electron/main.js",
